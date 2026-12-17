@@ -576,7 +576,7 @@ impl World {
             }
         }
         for field in fields.iter_mut() {
-            let window_speed = field.horizontal_speed(dt);
+            let window_speed = field.window_velocity(self.time)[0];
             field.slosh(dt);
             field.shed_edges(self.slope, dt, window_speed, &mut self.clumps);
         }

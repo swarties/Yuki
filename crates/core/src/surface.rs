@@ -49,8 +49,7 @@ pub struct Heightfield {
     capacity: Vec<Mass>,
     max_depth: f32,
     max_height: f32,
-    previous_x: f32,
-    last_move: Option<(f64, f32)>,
+    last_move: Option<(f64, [f32; 2])>,
     slosh_offset: f32,
     slosh_speed: f32,
     slide_direction: Vec<i8>,
@@ -69,7 +68,6 @@ impl Heightfield {
             capacity: Vec::new(),
             max_depth,
             max_height: 0.0,
-            previous_x: surface.rect.x,
             last_move: None,
             slosh_offset: 0.0,
             slosh_speed: 0.0,
@@ -135,18 +133,22 @@ impl Heightfield {
         let dx = surface.rect.x - old.x;
         let dy = surface.rect.y - old.y;
         if dx != 0.0 || dy != 0.0 {
-            let (elapsed, old_speed) = self
+            let (elapsed, old_velocity) = self
                 .last_move
-                .map(|(last, speed)| (now - last, speed))
+                .map(|(last, velocity)| (now - last, velocity))
                 .filter(|(elapsed, _)| *elapsed <= 0.3)
-                .unwrap_or((0.25, 0.0));
+                .unwrap_or((0.25, [0.0; 2]));
             let dt = elapsed.clamp(0.045, 0.25) as f32;
-            let speed = dx / dt;
-            let acceleration = (speed - old_speed) / dt;
-            self.last_move = Some((now, speed));
-            self.slosh_speed = (self.slosh_speed - acceleration * dt * 0.40).clamp(-135.0, 135.0);
+            let velocity = [dx / dt, dy / dt];
+            let acceleration = [
+                (velocity[0] - old_velocity[0]) / dt,
+                (velocity[1] - old_velocity[1]) / dt,
+            ];
+            self.last_move = Some((now, velocity));
+            self.slosh_speed =
+                (self.slosh_speed - acceleration[0] * dt * 0.40).clamp(-135.0, 135.0);
             // A downward jerk can pull the ledge out from under the pile.
-            let shock = acceleration.hypot(dy.max(0.0) / (dt * dt));
+            let shock = acceleration[0].hypot(dy.max(0.0) / (dt * dt));
             let fraction = ((shock - 950.0) / 4200.0).clamp(0.0, 0.85);
             if fraction > 0.0 {
                 self.release(fraction, grains);
@@ -159,7 +161,6 @@ impl Heightfield {
         self.last_move = None;
         self.slosh_offset = 0.0;
         self.slosh_speed = 0.0;
-        self.previous_x = surface.rect.x;
         self.resize_to(surface, grains);
     }
 
@@ -672,9 +673,10 @@ impl Heightfield {
         }
     }
 
-    pub(crate) fn horizontal_speed(&mut self, dt: f32) -> f32 {
-        let previous = std::mem::replace(&mut self.previous_x, self.surface.rect.x);
-        ((self.surface.rect.x - previous) / dt).clamp(-80.0, 80.0)
+    pub(crate) fn window_velocity(&self, now: f64) -> [f32; 2] {
+        self.last_move
+            .filter(|(last, _)| now - *last <= 0.12)
+            .map_or([0.0; 2], |(_, velocity)| velocity)
     }
 
     pub(crate) fn shed_edges(
@@ -1097,5 +1099,22 @@ mod tests {
         assert!(field.slosh_speed.abs() < 0.01);
         assert_eq!(field.total_mass(), before);
         assert!(grains.is_empty());
+    }
+
+    #[test]
+    fn tracks_window_velocity_from_move_timestamps() {
+        let mut field = field(80.0, 40.0);
+        let mut grains = Vec::new();
+        let base = field.surface;
+        let moved = |x, y| Surface {
+            rect: Rect { x, y, ..base.rect },
+            ..base
+        };
+        field.move_to(moved(10.0, 40.0), 1.0, &mut grains);
+        field.move_to(moved(30.0, 40.0), 1.1, &mut grains);
+        assert_eq!(field.window_velocity(1.1), [200.0, 0.0]);
+        field.move_to(moved(30.0, 45.0), 1.15, &mut grains);
+        assert_eq!(field.window_velocity(1.15), [0.0, 100.0]);
+        assert_eq!(field.window_velocity(1.4), [0.0, 0.0]);
     }
 }
