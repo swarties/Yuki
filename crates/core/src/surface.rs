@@ -5,11 +5,19 @@ use crate::clump::{CLUMP_GRAVITY, Clump};
 const SLIDE_COHESION: f32 = 1.25;
 const FREE_FACE_COHESION: f32 = 5.5;
 const EDGE_BREAK_HEIGHT: f32 = 1.75;
-const DETACH_ACCELERATION: f32 = 950.0;
-const DETACH_ACCELERATION_RANGE: f32 = 4200.0;
-const DETACH_SPEED: f32 = 450.0;
-const DETACH_SPEED_RANGE: f32 = 5000.0;
-const MAX_DETACH_FRACTION: f32 = 0.30;
+const DETACH_ACCELERATION: f32 = 1600.0;
+const DETACH_ACCELERATION_RANGE: f32 = 5000.0;
+const DETACH_SPEED: f32 = 600.0;
+const DETACH_SPEED_RANGE: f32 = 6000.0;
+const MAX_DETACH_FRACTION: f32 = 0.12;
+const MAX_CLUMP_SPEED: f32 = 140.0;
+
+fn carried_velocity(velocity: [f32; 2]) -> [f32; 2] {
+    [
+        (velocity[0] * 0.25).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+        (velocity[1] * 0.20).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+    ]
+}
 
 pub const COLUMN_WIDTH: f32 = 2.0;
 
@@ -158,16 +166,16 @@ impl Heightfield {
             } else {
                 0.0
             };
-            let acceleration = horizontal.hypot(downward);
+            let jerk = horizontal.hypot(downward);
             let speed = velocity[0].hypot(velocity[1]);
-            let fraction = ((acceleration - DETACH_ACCELERATION) / DETACH_ACCELERATION_RANGE)
+            let fraction = ((jerk - DETACH_ACCELERATION) / DETACH_ACCELERATION_RANGE)
                 .clamp(0.0, MAX_DETACH_FRACTION)
                 .max(
                     ((speed - DETACH_SPEED) / DETACH_SPEED_RANGE)
-                        .clamp(0.0, MAX_DETACH_FRACTION * 0.5),
+                        .clamp(0.0, MAX_DETACH_FRACTION * 0.35),
                 );
             if fraction > 0.0 {
-                self.detach_moving(fraction, old_velocity, grains);
+                self.detach_moving(fraction, old_velocity, acceleration, now, grains);
             }
         }
         self.resize_to(surface, grains);
@@ -695,18 +703,46 @@ impl Heightfield {
             .map_or([0.0; 2], |(_, velocity)| velocity)
     }
 
-    fn detach_moving(&mut self, fraction: f32, velocity: [f32; 2], grains: &mut Vec<Clump>) {
+    fn detach_moving(
+        &mut self,
+        fraction: f32,
+        velocity: [f32; 2],
+        acceleration: [f32; 2],
+        now: f64,
+        grains: &mut Vec<Clump>,
+    ) {
         let Rect { x, y, width, .. } = self.surface.rect;
         if fraction <= 0.0 || self.mass.len() < 2 {
             return;
         }
-        let groups = ((width / 96.0).ceil() as usize)
-            .clamp(2, 16)
-            .min(self.mass.len());
-        let group_size = self.mass.len().div_ceil(groups);
-        let seed = self.surface.id as u32 ^ x.to_bits().rotate_left(13) ^ y.to_bits();
-        for (group, first) in (0..self.mass.len()).step_by(group_size).enumerate() {
-            let last = (first + group_size).min(self.mass.len());
+        let seed = self.surface.id as u32
+            ^ x.to_bits().rotate_left(13)
+            ^ y.to_bits().rotate_left(7)
+            ^ (now.to_bits() as u32).rotate_left(3);
+        let count = 1 + usize::from(fraction > MAX_DETACH_FRACTION * 0.45);
+        let span = (width / 120.0).ceil().clamp(1.0, 6.0) as usize;
+        let side = if acceleration[0].abs() > 350.0 {
+            -acceleration[0].signum()
+        } else {
+            0.0
+        };
+        let (region_start, region_width) = if side < 0.0 {
+            (0.05, 0.40)
+        } else if side > 0.0 {
+            (0.55, 0.40)
+        } else {
+            (0.05, 0.90)
+        };
+        let carried = carried_velocity(velocity);
+        for grain_index in 0..count {
+            let noise_x = crate::noise::drift(grain_index as f32 * 2.17 + now as f32 * 0.37, seed);
+            let noise_y =
+                crate::noise::drift(grain_index as f32 * 3.11 + now as f32 * 0.61, seed ^ 0x51a7);
+            let across = (noise_x * 0.5 + 0.5).clamp(0.0, 1.0);
+            let unit = region_start + ((grain_index as f32 + across) / count as f32) * region_width;
+            let center = (unit * (self.mass.len() - 1) as f32).round() as usize;
+            let first = center.saturating_sub(span / 2);
+            let last = (first + span).min(self.mass.len());
             let mut released = 0;
             let mut center_x = 0.0;
             let mut weighted_height = 0.0;
@@ -730,18 +766,17 @@ impl Heightfield {
                 continue;
             }
             let weight = released as f32;
-            let jitter_x = crate::noise::drift(group as f32 * 1.37, seed);
-            let jitter_y = crate::noise::drift(group as f32 * 2.17 + 3.0, seed ^ 0x51a7);
-            let local_x = (center_x / weight + jitter_x * 8.0).clamp(0.0, width);
+            let local_x = (center_x / weight + noise_x * 5.0).clamp(0.0, width);
             let height = weighted_height / weight;
-            let size = (area(released).sqrt() as f32 * 0.8).clamp(1.4, 4.2);
+            let size = (area(released).sqrt() as f32 * 0.85).clamp(1.4, 4.2);
+            let y_jitter = noise_y.abs();
             let pos = [
                 x + local_x,
-                y - height * (0.9 + 0.35 * jitter_y) - size * (0.2 + 0.2 * jitter_x),
+                y - height * (0.75 + 0.45 * y_jitter) - size * (0.9 + 0.6 * y_jitter),
             ];
             let speed = [
-                velocity[0] + jitter_x * 24.0,
-                velocity[1] - 8.0 * (0.5 - jitter_y.abs()),
+                (carried[0] + noise_x * 18.0).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+                (carried[1] - 3.0 - 5.0 * y_jitter).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
             ];
             grains.push(Clump::lift(pos, size, speed, released));
         }
@@ -757,6 +792,7 @@ impl Heightfield {
     ) {
         let last = self.mass.len() - 1;
         let Rect { x, y, width, .. } = self.surface.rect;
+        let window_velocity = carried_velocity(window_velocity);
         let mut changed = false;
         for (edge, (column, boundary, edge_x, direction)) in
             [(0, 0, x, -1.0), (last, last + 1, x + width, 1.0)]
@@ -1172,8 +1208,8 @@ mod tests {
 
     #[test]
     fn moving_window_detaches_scattered_momentum_clumps() {
-        let mut field = field(200.0, 40.0);
-        for column in 10..90 {
+        let mut field = field(400.0, 40.0);
+        for column in 10..190 {
             field.write_mass(column, mass(20.0));
         }
         let before = field.total_mass();
@@ -1186,32 +1222,17 @@ mod tests {
         field.move_to(moved(50.0, 40.0), 1.0, &mut grains);
         assert!(grains.is_empty());
         field.move_to(moved(20.0, 40.0), 1.1, &mut grains);
-        assert!(!grains.is_empty() && grains.len() <= 16);
+        assert!(!grains.is_empty() && grains.len() <= 2);
         assert_eq!(
             field.total_mass() + grains.iter().map(|grain| grain.mass).sum::<Mass>(),
             before
         );
-        let min_x = grains
-            .iter()
-            .map(|grain| grain.pos[0])
-            .fold(f32::MAX, f32::min);
-        let max_x = grains
-            .iter()
-            .map(|grain| grain.pos[0])
-            .fold(f32::MIN, f32::max);
-        let min_y = grains
-            .iter()
-            .map(|grain| grain.pos[1])
-            .fold(f32::MAX, f32::min);
-        let max_y = grains
-            .iter()
-            .map(|grain| grain.pos[1])
-            .fold(f32::MIN, f32::max);
-        assert!(max_x - min_x > 40.0);
-        assert!(max_y - min_y > 0.5);
         let start = grains[0].pos;
-        grains[0].step(DT, [0.0; 2]);
-        assert!(grains[0].pos[0] > start[0] + 0.5);
+        for _ in 0..24 {
+            assert!(grains[0].step(DT, [0.0; 2]));
+        }
+        let drift = grains[0].pos[0] - start[0];
+        assert!(drift > 0.5 && drift < 20.0, "{drift}");
     }
 
     #[test]

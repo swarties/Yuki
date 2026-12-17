@@ -890,6 +890,46 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_window_conserves_snow_mass() {
+        let mut world = world((400, 300), 0);
+        let mut shelf = surface(1, 40.0, 80.0, 0);
+        shelf.rect.width = 160.0;
+        world.set_surfaces(&[shelf]);
+        for column in 2..78 {
+            world.heightfields[0].deposit(column, mass(12.0));
+        }
+        let total_mass = |world: &World| {
+            world.ground().total_mass()
+                + world
+                    .heightfields()
+                    .iter()
+                    .map(|field| field.total_mass())
+                    .sum::<Mass>()
+                + world.clumps().iter().map(|clump| clump.mass).sum::<Mass>()
+                + world
+                    .pending_clumps
+                    .iter()
+                    .map(|(_, clump)| clump.mass)
+                    .sum::<Mass>()
+        };
+        let initial = total_mass(&world);
+        let mut saw_clumps = false;
+        for step in 0..24 {
+            let before = total_mass(&world);
+            shelf.rect.x += if step % 2 == 0 { 12.0 } else { -6.0 };
+            world.set_surfaces(&[shelf]);
+            assert_eq!(total_mass(&world), before, "mass changed on move {step}");
+            saw_clumps |= !world.clumps().is_empty();
+            for _ in 0..6 {
+                world.step(DT);
+            }
+            assert!(total_mass(&world) <= before, "mass grew after step {step}");
+        }
+        assert!(saw_clumps);
+        assert!(total_mass(&world) > 0 && total_mass(&world) <= initial);
+    }
+
+    #[test]
     fn closing_snow_lands_on_lower_windows() {
         let mut world = world((300, 300), 0);
         let mut upper = surface(1, 90.0, 30.0, 0);
