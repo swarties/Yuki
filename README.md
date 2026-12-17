@@ -62,6 +62,7 @@ sparkles = true
 melting = false
 melt_rate = 0.15
 piles = true
+window_piles = true
 ignore_classes = []
 min_window_width = 120.0
 min_window_height = 72.0
@@ -84,6 +85,7 @@ Notes on specific keys:
 
 - `wind` sets base horizontal drift (in logical px/s) and feeds occasional stronger gusts that push settled piles sideways and kick up small piece of shit.
 - `melting` is off by default; turning it on wears settled piles down slowly over time at `melt_rate`.
+- `piles` turns accumulation on or off everywhere; `window_piles = false` keeps screen-bottom accumulation while disabling snow buildup on windows.
 - `ignore_classes` and `min_window_width` / `min_window_height` prevent snow from collecting on small popups or matching apps while keeping them as foreground occluders so flakes fall behind them.
 - `snow_line_offset` shifts where snow settles relative to the window top in pixels (positive moves down).
 <img src="./assets/yuki-footer.svg" alt="" width="100%" />
@@ -105,7 +107,9 @@ Flags override `config.toml` for the current run:
  
  `--no-sparkles` - Turn off glints
  
- `--no-piles` - Turn off window and screen-bottom accumulation 
+ `--no-piles` - Turn off snow accumulation everywhere 
+ 
+ `--no-window-piles` - Turn off snow accumulation on windows while keeping screen-bottom accumulation
  
  `--no-mouse` - Make piles click-through (disables snowballs)
  

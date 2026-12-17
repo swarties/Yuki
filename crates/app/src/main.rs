@@ -72,9 +72,13 @@ struct Args {
     #[arg(long)]
     no_sparkles: bool,
 
-    /// Turn off snow piles.
+    /// Turn off snow accumulation everywhere.
     #[arg(long)]
     no_piles: bool,
+
+    /// Turn off snow accumulation on windows only.
+    #[arg(long)]
+    no_window_piles: bool,
 
     /// Keep snow piles click-through.
     #[arg(long)]
@@ -138,6 +142,7 @@ fn main() -> anyhow::Result<()> {
         max_pile_depth: args.max_pile_depth,
         no_sparkles: args.no_sparkles,
         no_piles: args.no_piles,
+        no_window_piles: args.no_window_piles,
         snow_line_offset: args.snow_line_offset,
         default_snow_line_offset: default_offset,
     };

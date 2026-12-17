@@ -45,6 +45,7 @@ pub struct AppConfig {
     pub melting: bool,
     pub melt_rate: f32,
     pub piles: bool,
+    pub window_piles: bool,
     pub monitors: BTreeMap<String, bool>,
     pub ignore_classes: Vec<String>,
     pub min_window_width: f64,
@@ -66,6 +67,7 @@ impl Default for AppConfig {
             melting: false,
             melt_rate: 0.15,
             piles: true,
+            window_piles: true,
             monitors: BTreeMap::new(),
             ignore_classes: Vec::new(),
             min_window_width: 120.0,
@@ -85,6 +87,7 @@ pub struct CliOverrides {
     pub max_pile_depth: Option<f32>,
     pub no_sparkles: bool,
     pub no_piles: bool,
+    pub no_window_piles: bool,
     pub snow_line_offset: Option<f32>,
     pub default_snow_line_offset: f32,
 }
@@ -164,6 +167,9 @@ impl AppConfig {
         if cli.no_piles {
             self.piles = false;
         }
+        if cli.no_window_piles {
+            self.window_piles = false;
+        }
         self.snow_line_offset = Some(
             cli.snow_line_offset
                 .or(self.snow_line_offset)
@@ -197,7 +203,9 @@ impl AppConfig {
     }
 
     pub fn collects_snow(&self, window: &WindowInfo) -> bool {
-        window.rect.width >= self.min_window_width
+        self.piles
+            && self.window_piles
+            && window.rect.width >= self.min_window_width
             && window.rect.height >= self.min_window_height
             && !self.ignore_classes.contains(&window.class)
     }
@@ -296,6 +304,58 @@ mod tests {
         window.rect.height = 70.0;
         window.class = "dropdown".into();
         assert!(!rules.collects_snow(&window));
+    }
+
+    #[test]
+    fn window_pile_config_and_cli_toggle_only_windows() {
+        let mut window = WindowInfo {
+            id: 1,
+            rect: Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 300.0,
+                height: 200.0,
+            },
+            z_index: 0,
+            monitor: 0,
+            floating: false,
+            fullscreen: false,
+            visible: true,
+            workspace: "1".into(),
+            class: "terminal".into(),
+        };
+        let mut cfg: AppConfig = toml::from_str("window_piles = false").unwrap();
+        assert!(cfg.piles);
+        assert!(!cfg.window_piles);
+        assert!(!cfg.collects_snow(&window));
+
+        let resolved = AppConfig::default().resolve(
+            &CliOverrides {
+                no_window_piles: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(resolved.piles);
+        assert!(!resolved.window_piles);
+        assert!(!resolved.collects_snow(&window));
+
+        let everywhere = AppConfig::default().resolve(
+            &CliOverrides {
+                no_piles: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(!everywhere.piles);
+        assert!(everywhere.window_piles);
+        assert!(!everywhere.collects_snow(&window));
+
+        cfg.window_piles = true;
+        assert!(cfg.collects_snow(&window));
+        window.class = "ignored".into();
+        let ignored: AppConfig = toml::from_str("ignore_classes = ['ignored']").unwrap();
+        assert!(!ignored.collects_snow(&window));
     }
 
     #[test]
