@@ -5,17 +5,17 @@ use crate::clump::{CLUMP_GRAVITY, Clump};
 const SLIDE_COHESION: f32 = 1.25;
 const FREE_FACE_COHESION: f32 = 5.5;
 const EDGE_BREAK_HEIGHT: f32 = 1.75;
-const DETACH_ACCELERATION: f32 = 1600.0;
-const DETACH_ACCELERATION_RANGE: f32 = 5000.0;
-const DETACH_SPEED: f32 = 600.0;
-const DETACH_SPEED_RANGE: f32 = 6000.0;
-const MAX_DETACH_FRACTION: f32 = 0.12;
-const MAX_CLUMP_SPEED: f32 = 140.0;
+const DETACH_ACCELERATION: f32 = 1200.0;
+const DETACH_ACCELERATION_RANGE: f32 = 4000.0;
+const DETACH_SPEED: f32 = 400.0;
+const DETACH_SPEED_RANGE: f32 = 4000.0;
+const MAX_DETACH_FRACTION: f32 = 0.18;
+const MAX_CLUMP_SPEED: f32 = 350.0;
 
 fn carried_velocity(velocity: [f32; 2]) -> [f32; 2] {
     [
-        (velocity[0] * 0.25).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
-        (velocity[1] * 0.20).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+        (velocity[0] * 0.75).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+        (velocity[1] * 0.45).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
     ]
 }
 
@@ -172,10 +172,10 @@ impl Heightfield {
                 .clamp(0.0, MAX_DETACH_FRACTION)
                 .max(
                     ((speed - DETACH_SPEED) / DETACH_SPEED_RANGE)
-                        .clamp(0.0, MAX_DETACH_FRACTION * 0.35),
+                        .clamp(0.0, MAX_DETACH_FRACTION * 0.45),
                 );
             if fraction > 0.0 {
-                self.detach_moving(fraction, old_velocity, acceleration, now, grains);
+                self.detach_moving(fraction, velocity, acceleration, now, grains);
             }
         }
         self.resize_to(surface, grains);
@@ -719,66 +719,68 @@ impl Heightfield {
             ^ x.to_bits().rotate_left(13)
             ^ y.to_bits().rotate_left(7)
             ^ (now.to_bits() as u32).rotate_left(3);
-        let count = 1 + usize::from(fraction > MAX_DETACH_FRACTION * 0.45);
-        let span = (width / 120.0).ceil().clamp(1.0, 6.0) as usize;
-        let side = if acceleration[0].abs() > 350.0 {
+        let side = if acceleration[0].abs() > 300.0 {
             -acceleration[0].signum()
         } else {
             0.0
         };
-        let (region_start, region_width) = if side < 0.0 {
-            (0.05, 0.40)
+        let (band_start, band_width) = if side < 0.0 {
+            (0.0, 0.40)
         } else if side > 0.0 {
-            (0.55, 0.40)
+            (0.60, 0.40)
         } else {
             (0.05, 0.90)
         };
+        let first = (band_start * self.mass.len() as f32).floor() as usize;
+        let last = (((band_start + band_width) * self.mass.len() as f32).ceil() as usize)
+            .min(self.mass.len());
+        let mut released = 0;
+        let mut weighted_height = 0.0;
+        let mut min_x = width;
+        let mut max_x: f32 = 0.0;
+        for column in first..last {
+            let stored = self.mass[column];
+            if stored == 0 {
+                continue;
+            }
+            let height = self.heights[column];
+            let mid = column as f32 * COLUMN_WIDTH + self.column_width(column) * 0.5;
+            let amount = (stored as f64 * f64::from(fraction)) as Mass;
+            if amount == 0 {
+                continue;
+            }
+            self.write_mass(column, stored - amount);
+            weighted_height += height * amount as f32;
+            min_x = min_x.min(mid);
+            max_x = max_x.max(mid);
+            released += amount;
+        }
+        if released == 0 {
+            return;
+        }
+        let span = (max_x - min_x).max(1.0);
+        let count = ((span / 70.0).ceil() as usize).clamp(2, 5);
         let carried = carried_velocity(velocity);
+        let avg_height = weighted_height / released as f32;
         for grain_index in 0..count {
+            let share = released / count as Mass
+                + Mass::from(grain_index < (released % count as Mass) as usize);
             let noise_x = crate::noise::drift(grain_index as f32 * 2.17 + now as f32 * 0.37, seed);
             let noise_y =
                 crate::noise::drift(grain_index as f32 * 3.11 + now as f32 * 0.61, seed ^ 0x51a7);
-            let across = (noise_x * 0.5 + 0.5).clamp(0.0, 1.0);
-            let unit = region_start + ((grain_index as f32 + across) / count as f32) * region_width;
-            let center = (unit * (self.mass.len() - 1) as f32).round() as usize;
-            let first = center.saturating_sub(span / 2);
-            let last = (first + span).min(self.mass.len());
-            let mut released = 0;
-            let mut center_x = 0.0;
-            let mut weighted_height = 0.0;
-            for column in first..last {
-                let stored = self.mass[column];
-                if stored == 0 {
-                    continue;
-                }
-                let height = self.heights[column];
-                let mid = column as f32 * COLUMN_WIDTH + self.column_width(column) * 0.5;
-                let amount = (stored as f64 * f64::from(fraction)) as Mass;
-                if amount == 0 {
-                    continue;
-                }
-                self.write_mass(column, stored - amount);
-                center_x += mid * amount as f32;
-                weighted_height += height * amount as f32;
-                released += amount;
-            }
-            if released == 0 {
-                continue;
-            }
-            let weight = released as f32;
-            let local_x = (center_x / weight + noise_x * 5.0).clamp(0.0, width);
-            let height = weighted_height / weight;
-            let size = (area(released).sqrt() as f32 * 0.85).clamp(1.4, 4.2);
-            let y_jitter = noise_y.abs();
+            let across = (grain_index as f32 + 0.15 + 0.70 * (noise_x * 0.5 + 0.5)) / count as f32;
+            let local_x = (min_x + across.clamp(0.0, 1.0) * span + noise_x * 6.0).clamp(0.0, width);
+            let size = (area(share).sqrt() as f32 * 0.85).clamp(1.4, 4.2);
+            let y_jitter = noise_y * 0.5 + 0.5;
             let pos = [
                 x + local_x,
-                y - height * (0.75 + 0.45 * y_jitter) - size * (0.9 + 0.6 * y_jitter),
+                y - avg_height * (0.55 + 0.65 * y_jitter) - size * (0.4 + 1.1 * y_jitter),
             ];
             let speed = [
-                (carried[0] + noise_x * 18.0).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
-                (carried[1] - 3.0 - 5.0 * y_jitter).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+                (carried[0] + noise_x * 20.0).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+                (carried[1] - 4.0 - 8.0 * y_jitter).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
             ];
-            grains.push(Clump::lift(pos, size, speed, released));
+            grains.push(Clump::lift(pos, size, speed, share));
         }
         self.max_height = self.heights.iter().copied().fold(0.0, f32::max);
     }
@@ -1222,7 +1224,10 @@ mod tests {
         field.move_to(moved(50.0, 40.0), 1.0, &mut grains);
         assert!(grains.is_empty());
         field.move_to(moved(20.0, 40.0), 1.1, &mut grains);
-        assert!(!grains.is_empty() && grains.len() <= 2);
+        assert!(!grains.is_empty() && grains.len() <= 5);
+        assert!(grains.iter().all(|grain| grain.pos[0] > 250.0));
+        let removed = before - field.total_mass();
+        assert!(removed > mass(150.0));
         assert_eq!(
             field.total_mass() + grains.iter().map(|grain| grain.mass).sum::<Mass>(),
             before
@@ -1232,7 +1237,7 @@ mod tests {
             assert!(grains[0].step(DT, [0.0; 2]));
         }
         let drift = grains[0].pos[0] - start[0];
-        assert!(drift > 0.5 && drift < 20.0, "{drift}");
+        assert!(drift < -10.0 && drift > -60.0, "{drift}");
     }
 
     #[test]
