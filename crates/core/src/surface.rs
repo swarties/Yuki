@@ -5,17 +5,17 @@ use crate::clump::{CLUMP_GRAVITY, Clump};
 const SLIDE_COHESION: f32 = 1.25;
 const FREE_FACE_COHESION: f32 = 5.5;
 const EDGE_BREAK_HEIGHT: f32 = 1.75;
-const DETACH_ACCELERATION: f32 = 1200.0;
+const DETACH_ACCELERATION: f32 = 1100.0;
 const DETACH_ACCELERATION_RANGE: f32 = 4000.0;
-const DETACH_SPEED: f32 = 400.0;
+const DETACH_SPEED: f32 = 350.0;
 const DETACH_SPEED_RANGE: f32 = 4000.0;
-const MAX_DETACH_FRACTION: f32 = 0.18;
-const MAX_CLUMP_SPEED: f32 = 350.0;
+const MAX_DETACH_FRACTION: f32 = 0.25;
+const MAX_CLUMP_SPEED: f32 = 380.0;
 
 fn carried_velocity(velocity: [f32; 2]) -> [f32; 2] {
     [
-        (velocity[0] * 0.75).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
-        (velocity[1] * 0.45).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+        (velocity[0] * 0.80).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+        (velocity[1] * 0.50).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
     ]
 }
 
@@ -759,7 +759,7 @@ impl Heightfield {
             return;
         }
         let span = (max_x - min_x).max(1.0);
-        let count = ((span / 70.0).ceil() as usize).clamp(2, 5);
+        let count = ((area(released) / 20.0).ceil() as usize).clamp(2, 5);
         let carried = carried_velocity(velocity);
         let avg_height = weighted_height / released as f32;
         for grain_index in 0..count {
@@ -769,18 +769,31 @@ impl Heightfield {
             let noise_y =
                 crate::noise::drift(grain_index as f32 * 3.11 + now as f32 * 0.61, seed ^ 0x51a7);
             let across = (grain_index as f32 + 0.15 + 0.70 * (noise_x * 0.5 + 0.5)) / count as f32;
-            let local_x = (min_x + across.clamp(0.0, 1.0) * span + noise_x * 6.0).clamp(0.0, width);
+            let world_x = if side < 0.0 {
+                let offset = 4.0 + (noise_x * 0.5 + 0.5) * 16.0 + grain_index as f32 * 1.2;
+                x - offset
+            } else if side > 0.0 {
+                let offset = 4.0 + (noise_x * 0.5 + 0.5) * 16.0 + grain_index as f32 * 1.2;
+                x + width + offset
+            } else {
+                let local_x =
+                    (min_x + across.clamp(0.0, 1.0) * span + noise_x * 6.0).clamp(0.0, width);
+                x + local_x
+            };
             let size = (area(share).sqrt() as f32 * 0.85).clamp(1.4, 4.2);
             let y_jitter = noise_y * 0.5 + 0.5;
             let pos = [
-                x + local_x,
+                world_x,
                 y - avg_height * (0.55 + 0.65 * y_jitter) - size * (0.4 + 1.1 * y_jitter),
             ];
+            let escape = side * (20.0 + 40.0 * y_jitter);
             let speed = [
-                (carried[0] + noise_x * 20.0).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
+                (carried[0] + escape + noise_x * 20.0).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
                 (carried[1] - 4.0 - 8.0 * y_jitter).clamp(-MAX_CLUMP_SPEED, MAX_CLUMP_SPEED),
             ];
-            grains.push(Clump::lift(pos, size, speed, share));
+            let mut clump = Clump::lift(pos, size, speed, share);
+            clump.ignore_surface(self.surface.id, 0.22);
+            grains.push(clump);
         }
         self.max_height = self.heights.iter().copied().fold(0.0, f32::max);
     }
@@ -1225,7 +1238,7 @@ mod tests {
         assert!(grains.is_empty());
         field.move_to(moved(20.0, 40.0), 1.1, &mut grains);
         assert!(!grains.is_empty() && grains.len() <= 5);
-        assert!(grains.iter().all(|grain| grain.pos[0] > 250.0));
+        assert!(grains.iter().all(|grain| grain.pos[0] > 450.0));
         let removed = before - field.total_mass();
         assert!(removed > mass(150.0));
         assert_eq!(

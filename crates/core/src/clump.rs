@@ -22,6 +22,7 @@ pub struct Clump {
     velocity: [f32; 2],
     flight_time: f32,
     impact: Option<Impact>,
+    ignore_surface: Option<(u64, f32)>,
 }
 
 impl Clump {
@@ -92,7 +93,17 @@ impl Clump {
             velocity,
             flight_time: 0.0,
             impact: None,
+            ignore_surface: None,
         }
+    }
+
+    pub(crate) fn ignore_surface(&mut self, id: u64, seconds: f32) {
+        self.ignore_surface = Some((id, seconds));
+    }
+
+    pub(crate) fn ignores_surface(&self, id: u64) -> bool {
+        self.ignore_surface
+            .is_some_and(|(ignored, _)| ignored == id)
     }
 
     pub fn opacity(&self) -> f32 {
@@ -129,6 +140,12 @@ impl Clump {
 
     pub(crate) fn step(&mut self, dt: f32, [wind_x, wind_y]: [f32; 2]) -> bool {
         self.previous_pos = self.pos;
+        if let Some((_, remaining)) = &mut self.ignore_surface {
+            *remaining -= dt;
+            if *remaining <= 0.0 {
+                self.ignore_surface = None;
+            }
+        }
         if let Some(impact) = &mut self.impact {
             impact.elapsed += dt;
             let point = impact.point;

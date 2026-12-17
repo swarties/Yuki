@@ -542,7 +542,10 @@ impl World {
             let radius = clump.vertical_radius();
             let end = [clump.pos[0], clump.pos[1] + radius];
             let landing = first_landing(
-                fields.iter_mut().chain(std::iter::once(&mut *ground)),
+                fields
+                    .iter_mut()
+                    .filter(|field| !clump.ignores_surface(field.surface.id))
+                    .chain(std::iter::once(&mut *ground)),
                 start,
                 end,
             );
@@ -927,6 +930,31 @@ mod tests {
         }
         assert!(saw_clumps);
         assert!(total_mass(&world) > 0 && total_mass(&world) <= initial);
+    }
+
+    #[test]
+    fn shaking_a_window_clears_snow_off_the_ledge() {
+        let mut world = world((400, 300), 0);
+        let mut shelf = surface(1, 120.0, 80.0, 0);
+        shelf.rect.width = 160.0;
+        world.set_surfaces(&[shelf]);
+        for column in 2..78 {
+            world.heightfields[0].deposit(column, mass(12.0));
+        }
+        let initial = world.heightfields[0].total_mass();
+        for step in 0..12 {
+            shelf.rect.x += if step % 2 == 0 { 24.0 } else { -24.0 };
+            world.set_surfaces(&[shelf]);
+            for _ in 0..6 {
+                world.step(DT);
+            }
+        }
+        assert!(
+            world.heightfields()[0].total_mass() < initial / 2,
+            "remaining {} of {}",
+            world.heightfields()[0].total_mass(),
+            initial
+        );
     }
 
     #[test]
