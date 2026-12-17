@@ -5,6 +5,11 @@ use crate::clump::{CLUMP_GRAVITY, Clump};
 const SLIDE_COHESION: f32 = 1.25;
 const FREE_FACE_COHESION: f32 = 5.5;
 const EDGE_BREAK_HEIGHT: f32 = 1.75;
+const DETACH_ACCELERATION: f32 = 950.0;
+const DETACH_ACCELERATION_RANGE: f32 = 4200.0;
+const DETACH_SPEED: f32 = 450.0;
+const DETACH_SPEED_RANGE: f32 = 5000.0;
+const MAX_DETACH_FRACTION: f32 = 0.30;
 
 pub const COLUMN_WIDTH: f32 = 2.0;
 
@@ -147,11 +152,22 @@ impl Heightfield {
             self.last_move = Some((now, velocity));
             self.slosh_speed =
                 (self.slosh_speed - acceleration[0] * dt * 0.40).clamp(-135.0, 135.0);
-            // A downward jerk can pull the ledge out from under the pile.
-            let shock = acceleration[0].hypot(dy.max(0.0) / (dt * dt));
-            let fraction = ((shock - 950.0) / 4200.0).clamp(0.0, 0.85);
+            let horizontal = acceleration[0].abs();
+            let downward = if dy > 0.0 {
+                acceleration[1].max(0.0)
+            } else {
+                0.0
+            };
+            let acceleration = horizontal.hypot(downward);
+            let speed = velocity[0].hypot(velocity[1]);
+            let fraction = ((acceleration - DETACH_ACCELERATION) / DETACH_ACCELERATION_RANGE)
+                .clamp(0.0, MAX_DETACH_FRACTION)
+                .max(
+                    ((speed - DETACH_SPEED) / DETACH_SPEED_RANGE)
+                        .clamp(0.0, MAX_DETACH_FRACTION * 0.5),
+                );
             if fraction > 0.0 {
-                self.release(fraction, grains);
+                self.detach_moving(fraction, old_velocity, grains);
             }
         }
         self.resize_to(surface, grains);
@@ -222,7 +238,7 @@ impl Heightfield {
                 [x, rect.y - self.max_depth],
                 rect.y,
                 direction,
-                0.0,
+                [0.0; 2],
                 overflow,
             ));
         }
@@ -380,7 +396,7 @@ impl Heightfield {
                 grains.push(Clump::detach(
                     [x + local_x, y - height * (1.0 + 0.32 * jitter)],
                     size,
-                    0.0,
+                    [0.0; 2],
                     released,
                 ));
             }
@@ -391,7 +407,7 @@ impl Heightfield {
                 if released > 0 {
                     let corner = [x + edge as f32 * width, y];
                     let direction = if edge == 0 { -1.0 } else { 1.0 };
-                    grains.extend(Clump::shed_layer(corner, y, direction, 0.0, released));
+                    grains.extend(Clump::shed_layer(corner, y, direction, [0.0; 2], released));
                 }
             }
         }
@@ -679,11 +695,64 @@ impl Heightfield {
             .map_or([0.0; 2], |(_, velocity)| velocity)
     }
 
+    fn detach_moving(&mut self, fraction: f32, velocity: [f32; 2], grains: &mut Vec<Clump>) {
+        let Rect { x, y, width, .. } = self.surface.rect;
+        if fraction <= 0.0 || self.mass.len() < 2 {
+            return;
+        }
+        let groups = ((width / 96.0).ceil() as usize)
+            .clamp(2, 16)
+            .min(self.mass.len());
+        let group_size = self.mass.len().div_ceil(groups);
+        let seed = self.surface.id as u32 ^ x.to_bits().rotate_left(13) ^ y.to_bits();
+        for (group, first) in (0..self.mass.len()).step_by(group_size).enumerate() {
+            let last = (first + group_size).min(self.mass.len());
+            let mut released = 0;
+            let mut center_x = 0.0;
+            let mut weighted_height = 0.0;
+            for column in first..last {
+                let stored = self.mass[column];
+                if stored == 0 {
+                    continue;
+                }
+                let height = self.heights[column];
+                let mid = column as f32 * COLUMN_WIDTH + self.column_width(column) * 0.5;
+                let amount = (stored as f64 * f64::from(fraction)) as Mass;
+                if amount == 0 {
+                    continue;
+                }
+                self.write_mass(column, stored - amount);
+                center_x += mid * amount as f32;
+                weighted_height += height * amount as f32;
+                released += amount;
+            }
+            if released == 0 {
+                continue;
+            }
+            let weight = released as f32;
+            let jitter_x = crate::noise::drift(group as f32 * 1.37, seed);
+            let jitter_y = crate::noise::drift(group as f32 * 2.17 + 3.0, seed ^ 0x51a7);
+            let local_x = (center_x / weight + jitter_x * 8.0).clamp(0.0, width);
+            let height = weighted_height / weight;
+            let size = (area(released).sqrt() as f32 * 0.8).clamp(1.4, 4.2);
+            let pos = [
+                x + local_x,
+                y - height * (0.9 + 0.35 * jitter_y) - size * (0.2 + 0.2 * jitter_x),
+            ];
+            let speed = [
+                velocity[0] + jitter_x * 24.0,
+                velocity[1] - 8.0 * (0.5 - jitter_y.abs()),
+            ];
+            grains.push(Clump::lift(pos, size, speed, released));
+        }
+        self.max_height = self.heights.iter().copied().fold(0.0, f32::max);
+    }
+
     pub(crate) fn shed_edges(
         &mut self,
         slope: f32,
         dt: f32,
-        window_speed: f32,
+        window_velocity: [f32; 2],
         grains: &mut Vec<Clump>,
     ) {
         let last = self.mass.len() - 1;
@@ -710,7 +779,7 @@ impl Heightfield {
                     [edge_x, top],
                     top,
                     direction,
-                    window_speed,
+                    window_velocity,
                     impact,
                 ));
             }
@@ -743,7 +812,7 @@ impl Heightfield {
                 [edge_x, top],
                 settled_top,
                 direction,
-                window_speed,
+                window_velocity,
                 released,
             ));
             changed = true;
@@ -896,14 +965,14 @@ mod tests {
         field.write_mass(0, mass(15.0));
         let mut grains = Vec::new();
         for _ in 0..120 {
-            field.shed_edges(0.75, DT, 0.0, &mut grains);
+            field.shed_edges(0.75, DT, [0.0; 2], &mut grains);
         }
         assert!(grains.is_empty());
         assert_eq!(field.heights()[0], 7.5);
 
         field.write_mass(0, mass(27.0));
         let top = field.surface.rect.y - field.profile_height(0);
-        field.shed_edges(0.75, DT, 0.0, &mut grains);
+        field.shed_edges(0.75, DT, [0.0; 2], &mut grains);
         let remaining_top = field.surface.rect.y - field.profile_height(0);
         assert!(!grains.is_empty());
         for grain in &grains {
@@ -911,7 +980,7 @@ mod tests {
             assert!((top..=remaining_top).contains(&(grain.pos[1] + grain.size * 0.35)));
         }
         for _ in 0..120 {
-            field.shed_edges(0.75, DT, 0.0, &mut grains);
+            field.shed_edges(0.75, DT, [0.0; 2], &mut grains);
         }
         assert!((6.2..6.4).contains(&field.heights()[0]));
         assert_eq!(
@@ -930,7 +999,7 @@ mod tests {
         let mut grains = Vec::new();
         for _ in 0..180 {
             field.relax(0.75);
-            field.shed_edges(0.75, DT, 0.0, &mut grains);
+            field.shed_edges(0.75, DT, [0.0; 2], &mut grains);
         }
         let profile: Vec<_> = field.profile().collect();
         assert!(profile[0] > 5.0);
@@ -957,7 +1026,7 @@ mod tests {
         assert_eq!(field.heights()[1], 1.0);
 
         let mut grains = Vec::new();
-        field.shed_edges(0.75, DT, 0.0, &mut grains);
+        field.shed_edges(0.75, DT, [0.0; 2], &mut grains);
         let released = grains.iter().map(|grain| grain.mass).sum::<Mass>();
         assert_eq!(released, mass(2.0));
         assert!(grains.iter().all(|grain| grain.pos[0] < 0.0));
@@ -971,7 +1040,7 @@ mod tests {
         field.spread_impact(19, received, 2);
 
         let mut grains = Vec::new();
-        field.shed_edges(0.75, DT, 0.0, &mut grains);
+        field.shed_edges(0.75, DT, [0.0; 2], &mut grains);
         let released = grains.iter().map(|grain| grain.mass).sum::<Mass>();
         assert_eq!(released, mass(8.0) - 1);
         assert!(grains.iter().all(|grain| grain.pos[0] > 40.0));
@@ -1099,6 +1168,69 @@ mod tests {
         assert!(field.slosh_speed.abs() < 0.01);
         assert_eq!(field.total_mass(), before);
         assert!(grains.is_empty());
+    }
+
+    #[test]
+    fn moving_window_detaches_scattered_momentum_clumps() {
+        let mut field = field(200.0, 40.0);
+        for column in 10..90 {
+            field.write_mass(column, mass(20.0));
+        }
+        let before = field.total_mass();
+        let base = field.surface;
+        let moved = |x, y| Surface {
+            rect: Rect { x, y, ..base.rect },
+            ..base
+        };
+        let mut grains = Vec::new();
+        field.move_to(moved(50.0, 40.0), 1.0, &mut grains);
+        assert!(grains.is_empty());
+        field.move_to(moved(20.0, 40.0), 1.1, &mut grains);
+        assert!(!grains.is_empty() && grains.len() <= 16);
+        assert_eq!(
+            field.total_mass() + grains.iter().map(|grain| grain.mass).sum::<Mass>(),
+            before
+        );
+        let min_x = grains
+            .iter()
+            .map(|grain| grain.pos[0])
+            .fold(f32::MAX, f32::min);
+        let max_x = grains
+            .iter()
+            .map(|grain| grain.pos[0])
+            .fold(f32::MIN, f32::max);
+        let min_y = grains
+            .iter()
+            .map(|grain| grain.pos[1])
+            .fold(f32::MAX, f32::min);
+        let max_y = grains
+            .iter()
+            .map(|grain| grain.pos[1])
+            .fold(f32::MIN, f32::max);
+        assert!(max_x - min_x > 40.0);
+        assert!(max_y - min_y > 0.5);
+        let start = grains[0].pos;
+        grains[0].step(DT, [0.0; 2]);
+        assert!(grains[0].pos[0] > start[0] + 0.5);
+    }
+
+    #[test]
+    fn downward_jerk_leaves_snow_above_the_moved_window() {
+        let mut field = field(100.0, 40.0);
+        for column in 10..40 {
+            field.write_mass(column, mass(20.0));
+        }
+        let base = field.surface;
+        let moved = |x, y| Surface {
+            rect: Rect { x, y, ..base.rect },
+            ..base
+        };
+        let mut grains = Vec::new();
+        field.move_to(moved(0.0, 50.0), 1.0, &mut grains);
+        field.move_to(moved(0.0, 80.0), 1.1, &mut grains);
+        assert!(!grains.is_empty());
+        assert!(grains.iter().all(|grain| grain.pos[1] < 65.0));
+        assert_eq!(field.surface.rect.y, 80.0);
     }
 
     #[test]

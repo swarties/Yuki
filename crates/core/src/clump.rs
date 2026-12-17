@@ -37,14 +37,12 @@ impl Clump {
             let (sin, cos) = angle.sin_cos();
             let speed = spray * (0.45 + 0.12 * (i % 6) as f32);
             let portion = mass / count + Mass::from(i < mass % count);
-            let mut grain = Self::detach(
+            Self::detach(
                 [pos[0] + 3.0 * cos, pos[1] - 4.0 - 3.0 * sin.abs()],
                 1.8 + 0.35 * (i % 6) as f32,
-                velocity[0] * 0.22 + speed * cos,
+                [velocity[0] * 0.22 + speed * cos, -12.0 - speed * sin.abs()],
                 portion,
-            );
-            grain.velocity[1] = -12.0 - speed * sin.abs();
-            grain
+            )
         })
     }
 
@@ -52,7 +50,7 @@ impl Clump {
         corner: [f32; 2],
         settled_top: f32,
         direction: f32,
-        window_speed: f32,
+        window_velocity: [f32; 2],
         mass: Mass,
     ) -> impl Iterator<Item = Self> {
         let count = mass.min((area(mass) / 0.85).ceil().clamp(1.0, 16.0) as Mass);
@@ -74,14 +72,14 @@ impl Clump {
                     y - size * 0.35,
                 ],
                 size,
-                window_speed,
+                window_velocity,
                 grain_mass,
             )
         })
     }
 
-    pub(crate) fn detach(pos: [f32; 2], size: f32, window_speed: f32, mass: Mass) -> Self {
-        Self::lift(pos, size, [window_speed, 0.0], mass)
+    pub(crate) fn detach(pos: [f32; 2], size: f32, velocity: [f32; 2], mass: Mass) -> Self {
+        Self::lift(pos, size, velocity, mass)
     }
 
     pub(crate) fn lift(pos: [f32; 2], size: f32, velocity: [f32; 2], mass: Mass) -> Self {
@@ -169,7 +167,7 @@ mod tests {
         let dt = 1.0 / STEPS_PER_SECOND as f32;
         for direction in [-1.0, 1.0] {
             let edge = [120.0, 150.0];
-            let mut clump = Clump::shed_layer(edge, 151.0, direction, 0.0, mass(4.0))
+            let mut clump = Clump::shed_layer(edge, 151.0, direction, [0.0; 2], mass(4.0))
                 .next()
                 .unwrap();
             let start = clump.pos;
@@ -189,7 +187,7 @@ mod tests {
     #[test]
     fn finer_powder_drifts_further_and_dilutes_without_losing_mass() {
         let dt = 1.0 / STEPS_PER_SECOND as f32;
-        let grain = |size| Clump::detach([0.0; 2], size, 0.0, mass(2.0));
+        let grain = |size| Clump::detach([0.0; 2], size, [0.0; 2], mass(2.0));
         let (mut fine, mut coarse) = (grain(1.3), grain(4.0));
         let start_opacity = fine.opacity();
         for _ in 0..120 {

@@ -576,9 +576,9 @@ impl World {
             }
         }
         for field in fields.iter_mut() {
-            let window_speed = field.window_velocity(self.time)[0];
+            let window_velocity = field.window_velocity(self.time);
             field.slosh(dt);
-            field.shed_edges(self.slope, dt, window_speed, &mut self.clumps);
+            field.shed_edges(self.slope, dt, window_velocity, &mut self.clumps);
         }
         self.snowballs
             .step(dt, &mut self.ground, fields, &mut self.clumps);
@@ -987,7 +987,7 @@ mod tests {
     fn a_high_clump_reaches_the_floor_and_squashes_into_a_wide_deposit() {
         let mut world = world((160, 480), 0);
         let input = mass(24.0);
-        let clump = Clump::detach([75.0, 20.0], 19.6, 0.0, input);
+        let clump = Clump::detach([75.0, 20.0], 19.6, [0.0; 2], input);
         let initial_aspect = clump.aspect;
         world.clumps.push(clump);
 
